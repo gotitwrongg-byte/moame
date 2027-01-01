@@ -168,3 +168,5 @@ textarea{resize:vertical}
 .primary~.danger{position:relative;z-index:2}
 label input.huge{font-size:40px;font-weight:600;letter-spacing:-1.8px;min-height:64px}
 #sheet #toast{bottom:calc(env(safe-area-inset-bottom) + 84px);background:var(--accent);color:var(--on)}
+button:active,.pill:active,.primary:active{opacity:.6}
+.primary{touch-action:manipulation}

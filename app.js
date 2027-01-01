@@ -19,17 +19,34 @@ const METRICS = { w: ['몸무게', 'kg'], fat: ['체지방률', '%'], mus: ['골
 
 /* ---------- storage: everything stays in this device's IndexedDB ---------- */
 const blank = () => ({ workouts: [], body: [], meals: [], tx: [], fixed: [], goals: [], steps: [], routines: [], shots: [], draft: null, height: 0, budget: 0, lastBackup: '' });
-let S = blank(), db;
+let S = blank(), db = null, loaded = false;
+const VERSION = '11';
+// iPhones may cut or freeze the storage connection while the app sleeps. Every read and write
+// therefore has a time limit, and is tried again once on a fresh connection.
+const limit = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new DOMException('no answer', 'TimeoutError')), ms); })]).finally(() => clearTimeout(t)); };
 const open = () => new Promise((ok, no) => {
   const r = indexedDB.open('olla', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('kv');
-  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  r.onsuccess = () => { const d = r.result; d.onclose = () => { if (db === d) db = null; }; d.onversionchange = () => { d.close(); if (db === d) db = null; }; ok(d); };
+  r.onerror = () => no(r.error);
 });
-const get = k => new Promise((ok, no) => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
-const write = fn => new Promise((ok, no) => { const t = db.transaction('kv', 'readwrite'); fn(t.objectStore('kv')); t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error); });
+async function store(job, ms) {
+  for (let again = false; ; again = true) {
+    try { db ||= await limit(open(), 5000); return await limit(job(db), ms); }
+    catch (e) {
+      if (again || e?.name === 'QuotaExceededError') throw e;
+      console.warn('storage: reconnecting', e);
+      try { db?.close(); } catch { /* already closed */ }
+      db = null;
+    }
+  }
+}
+const get = k => store(d => new Promise((ok, no) => { const r = d.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }), 5000);
+const write = (fn, ms = 12000) => store(d => new Promise((ok, no) => { const t = d.transaction('kv', 'readwrite'); t.oncomplete = () => ok(); t.onerror = t.onabort = () => no(t.error || new DOMException('aborted', 'AbortError')); fn(t.objectStore('kv')); }), ms);
+const why = e => e?.name === 'QuotaExceededError' ? '아이폰 저장 공간이 부족해요' : `저장하지 못했어요. 앱을 껐다 켜 주세요 (${e?.name || '오류'})`;
 async function save(extra) {
-  try { await write(s => { s.put(S, 'state'); extra?.(s); }); }
-  catch (e) { toast('저장 실패. 저장 공간을 확인해 주세요'); throw e; }
+  try { await write(s => { s.put(S, 'state'); extra?.(s); }, extra ? 12000 : 4000); }
+  catch (e) { toast(why(e)); e.told = true; throw e; }
 }
 
 // Backup files are untrusted input: rebuild every record with known fields and types.
@@ -553,7 +570,13 @@ const pick = (label, name, opts, cur) => `<div class="lab">${label}</div><div cl
 function show(title, html, submit, { del, button = '저장' } = {}) {
   sheet.innerHTML = `<form novalidate><header><h2>${title}</h2><button type="button" class="link" data-close>닫기</button></header>${html}${submit ? `<button class="primary">${button}</button>` : ''}${del ? '<button type="button" class="danger" data-del>삭제</button>' : ''}</form>`;
   let busy = false;
-  const run = async fn => { if (busy) return; busy = true; try { const err = await fn(); if (err) return toast(err); sheet.close(); render(); } catch (e) { console.error(e); toast('처리하지 못했어요. 다시 시도해 주세요'); } finally { busy = false; } };
+  const run = async fn => {
+    if (busy) return toast('저장하는 중이에요');
+    busy = true; const slow = setTimeout(() => toast('저장하는 중이에요'), 700);
+    try { const err = await fn(); if (err) return toast(err); sheet.close(); render(); }
+    catch (e) { console.error(e); if (!e?.told) toast(`처리하지 못했어요 (${e?.name || '오류'})`); }
+    finally { busy = false; clearTimeout(slow); }
+  };
   $('form', sheet).onsubmit = e => { e.preventDefault(); if (submit) run(() => submit(Object.fromEntries(new FormData(e.target)), e.submitter)); };
   if (del) $('[data-del]', sheet).onclick = () => confirm('이 기록을 삭제할까요?') && run(del);
   if (!sheet.open) sheet.showModal();
@@ -570,6 +593,15 @@ sheet.addEventListener('click', e => {
   }
   const f = e.target.closest('[data-fill]');
   if (f) { const i = $(`[name=${f.dataset.fill}]`, sheet); i.value = f.textContent; i.dispatchEvent(new Event('change')); }
+});
+// On iPhone the keyboard can move the sheet between touch and click, and the click is then lost.
+// Submit as soon as the finger lifts from the save button instead.
+let press = null;
+sheet.addEventListener('touchstart', e => { const b = e.target.closest('form button.primary:not([type=button])'), t = e.touches[0]; press = b && e.touches.length === 1 ? { b, x: t.clientX, y: t.clientY } : null; }, { passive: true });
+sheet.addEventListener('touchend', e => {
+  const p = press, t = e.changedTouches[0]; press = null;
+  if (!p || !p.b.isConnected || p.b.disabled || Math.hypot(t.clientX - p.x, t.clientY - p.y) > 12) return;
+  e.preventDefault(); p.b.click();
 });
 const vv = window.visualViewport;
 const fit = () => { const gap = Math.max(0, innerHeight - vv.height - vv.offsetTop), up = gap > 80; sheet.style.marginBottom = up ? gap + 'px' : ''; sheet.style.maxHeight = up ? vv.height - 12 + 'px' : ''; };
@@ -803,7 +835,7 @@ const FORM = {
     $('#tpl', sheet).onclick = async () => { try { await navigator.clipboard.writeText(HEALTH_TEMPLATE); toast('양식을 복사했어요'); } catch { toast('양식을 길게 눌러 복사해 주세요'); } };
   },
   settings() {
-    show('설정', `<p class="sub">모든 기록은 이 기기 안에만 저장돼요. 홈 화면에서 앱을 지우면 기록도 사라질 수 있으니 백업해 두세요.</p><p class="sub">마지막 백업: ${S.lastBackup ? dayLabel(S.lastBackup) : '없음'}</p><button type="button" class="ghost" data-act="export">백업 파일 내보내기</button><label class="ghost" style="display:grid;place-items:center;min-height:44px;color:var(--ink);font-size:16px;position:relative">백업 파일 불러오기<input type="file" id="imp" accept=".json,application/json" style="position:absolute;inset:0;opacity:0;margin:0"></label><p class="sub">백업 파일은 암호화되지 않아요. 가계부와 사진이 들어 있으니 안전한 곳에 두세요.</p>`);
+    show('설정', `<p class="sub">모든 기록은 이 기기 안에만 저장돼요. 홈 화면에서 앱을 지우면 기록도 사라질 수 있으니 백업해 두세요.</p><p class="sub">마지막 백업: ${S.lastBackup ? dayLabel(S.lastBackup) : '없음'}</p><button type="button" class="ghost" data-act="export">백업 파일 내보내기</button><label class="ghost" style="display:grid;place-items:center;min-height:44px;color:var(--ink);font-size:16px;position:relative">백업 파일 불러오기<input type="file" id="imp" accept=".json,application/json" style="position:absolute;inset:0;opacity:0;margin:0"></label><p class="sub">백업 파일은 암호화되지 않아요. 가계부와 사진이 들어 있으니 안전한 곳에 두세요.</p><p class="sub">모아미 버전 ${VERSION}</p>`);
     $('#imp', sheet).onchange = e => e.target.files[0] && restore(e.target.files[0]);
   }
 };
@@ -885,14 +917,15 @@ let titleTimer;
 document.addEventListener('input', e => { if (e.target.id === 'cuttitle') { cut.title = e.target.value; ready = null; clearTimeout(titleTimer); titleTimer = setTimeout(refreshCut, 200); } });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && draftTimer) flushDraft();
+  if (!document.hidden && loaded) get('state').catch(console.error); // wakes a sleeping connection early
   if (document.hidden || known === today()) return;
   if (sel === known) sel = today();
   if (mon === known.slice(0, 7)) mon = today().slice(0, 7);
-  known = today(); if (db) render();
+  known = today(); if (loaded) render();
 });
 (async () => {
-  try { db = await open(); const s = await get('state'); if (s) S = normalize(s); render(); }
-  catch (e) { console.error(e); $('#app').innerHTML = '<h1>저장소를 열지 못했어요</h1><p>사파리 개인정보 보호 모드라면 끄고 다시 열어 주세요.</p>'; return; }
+  try { const s = await get('state'); if (s) S = normalize(s); loaded = true; render(); }
+  catch (e) { console.error(e); $('#app').innerHTML = '<h1>저장소를 열지 못했어요</h1><p>앱을 완전히 닫았다 다시 열어 주세요. 사파리 개인정보 보호 모드라면 꺼 주세요.</p>'; return; }
   navigator.storage?.persist?.().catch(() => {});
   if (location.protocol === 'https:') navigator.serviceWorker?.register('sw.js').catch(console.error);
 })();
