@@ -1,5 +1,5 @@
 // Network first, cached copy when offline. User records live in IndexedDB, not here.
-const C = 'olla-v12', FILES = ['./', 'style.css', 'app.js', 'foods.txt', 'manifest.webmanifest', 'logo.png', 'sample-basic.jpg', 'sample-film.jpg', 'sample-receipt.jpg', 'sample-mag.jpg', 'icon-180.png', 'icon-512.png'];
+const C = 'olla-v13', FILES = ['./', 'style.css', 'app.js', 'foods.txt', 'manifest.webmanifest', 'logo.png', 'sample-basic.jpg', 'sample-film.jpg', 'sample-receipt.jpg', 'sample-mag.jpg', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(C).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-cache' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('olla-') && x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {

@@ -178,3 +178,10 @@ button:active,.pill:active,.primary:active{opacity:.6}
 .step{display:flex;border:1px solid var(--line);border-radius:22px;flex:none}.step button{width:44px;height:44px;text-align:center;font-size:20px}
 .near{display:grid;margin:2px 0 6px;padding-left:12px;border-left:2px solid var(--line)}.near button{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;text-align:left;font-size:15px}.near .sub{display:block}.near b{white-space:nowrap}
 .kfoot{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;margin-top:4px}
+.hero>.bar{border-radius:5px}
+.kline{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;font-size:15px}.kline .link{color:inherit;text-decoration:underline;text-underline-offset:4px}.kline .link:only-child{margin-left:0}
+dialog h3{font-size:18px;font-weight:600;margin:26px 0 8px}
+.warn{color:var(--bad);font-size:15px;margin:10px 0}
+.does{border-top:1px solid var(--line);padding:12px 0}.does p{margin:4px 0;font-size:15px}.does .sub{display:block}
+.nu{display:flex;justify-content:space-between;gap:12px;padding-top:12px;font-size:16px}.nu .num{white-space:nowrap}dialog .bar{height:8px;border-radius:4px}
+.low{border-bottom:1px solid var(--line);padding:2px 0 12px}.low p{margin:8px 0 0;font-size:15px}

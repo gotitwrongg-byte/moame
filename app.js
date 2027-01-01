@@ -18,9 +18,9 @@ const SLOTS = ['아침', '점심', '저녁', '간식'];
 const METRICS = { w: ['몸무게', 'kg'], fat: ['체지방률', '%'], mus: ['골격근량', 'kg'] };
 
 /* ---------- storage: everything stays in this device's IndexedDB ---------- */
-const blank = () => ({ workouts: [], body: [], meals: [], tx: [], fixed: [], goals: [], steps: [], routines: [], shots: [], draft: null, height: 0, budget: 0, lastBackup: '' });
+const blank = () => ({ workouts: [], body: [], meals: [], tx: [], fixed: [], goals: [], steps: [], routines: [], shots: [], draft: null, pills: [], took: [], height: 0, budget: 0, kcalGoal: 0, sex: '', born: 0, lastBackup: '' });
 let S = blank(), db = null, loaded = false;
-const VERSION = '12';
+const VERSION = '13';
 // iPhones may cut or freeze the storage connection while the app sleeps. Every read and write
 // therefore has a time limit, and is tried again once on a fresh connection.
 const limit = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new DOMException('no answer', 'TimeoutError')), ms); })]).finally(() => clearTimeout(t)); };
@@ -52,6 +52,7 @@ async function save(extra) {
 // Backup files are untrusted input: rebuild every record with known fields and types.
 // null means the calories are unknown, 0 is a real value (sparkling water).
 const kcalNum = v => { const n = v === null || v === undefined || v === '' ? NaN : parseFloat(String(v).replace(/,/g, '')); return Number.isFinite(n) && n >= 0 ? Math.min(99999, Math.round(n)) : null; };
+const pillItems = a => (Array.isArray(a) ? a : []).filter(i => i && Object.hasOwn(NUT, i.k)).slice(0, 30).map(i => ({ k: i.k, a: number(i.a) }));
 function normalize(x) {
   const arr = a => Array.isArray(a) ? a.filter(r => r && typeof r === 'object') : [];
   const str = (v, n = 500) => typeof v === 'string' ? v.slice(0, n) : '';
@@ -72,6 +73,9 @@ function normalize(x) {
     goals: arr(x.goals).map(r => ({ id: id(r.id), name: str(r.name, 60), target: number(r.target), saved: number(r.saved) })),
     shots: arr(x.shots).map(r => ({ id: id(r.id), date: date(r.date), time: /^\d\d:\d\d$/.test(r.time) ? r.time : '', photo: /^[\w-]{1,40}$/.test(r.photo || '') ? r.photo : '' })).filter(r => r.photo),
     steps: arr(x.steps).map(r => ({ id: id(r.id), date: date(r.date), n: Math.round(number(r.n)) })).filter(r => r.n),
+    pills: arr(x.pills).map(r => ({ id: id(r.id), name: str(r.name, 60), items: pillItems(r.items) })).filter(r => r.name),
+    took: arr(x.took).map(r => ({ id: id(r.id), date: date(r.date), pill: str(r.pill, 40), name: str(r.name, 60), items: pillItems(r.items) })),
+    kcalGoal: Math.round(number(x.kcalGoal)), sex: x.sex === 'f' || x.sex === 'm' ? x.sex : '', born: Math.round(number(x.born)),
     height: number(x.height), budget: number(x.budget), lastBackup: str(x.lastBackup, 10)
   };
 }
@@ -415,6 +419,17 @@ function work() {
   return h + sec('기록', wk, '추가') + list(a.slice(0, 100).map(w => workRow(w, true)), gym ? '첫 운동을 기록해 보세요.' : '첫 유산소를 기록해 보세요.');
 }
 
+const ateAge = () => S.born ? new Date().getFullYear() - S.born : 0;
+function kcalBox(k) {
+  const n = k?.n || 0, G = S.kcalGoal, left = G - n;
+  if (!k && !G) return '<div class="kline"><button class="link" data-act="me">하루 목표 칼로리 정하기</button></div>';
+  return `<div class="kday"><span>오늘 먹은 칼로리<span class="sub num">${G ? `목표 ${kcalText(G)}` : ''}</span>${k?.miss ? `<span class="sub">칼로리 없는 기록 ${k.miss}개는 빠졌어요</span>` : ''}</span><b class="num">${kcalText(n)}</b></div>${G ? bar(n, G) : ''}<div class="kline">${G ? `<span class="num">${left >= 0 ? `${kcalText(left)} 남음` : `목표보다 ${kcalText(-left)} 더 먹음`}</span>` : ''}<button class="link" data-act="me">${G ? '목표 바꾸기' : '하루 목표 정하기'}</button></div>`;
+}
+const pillText = items => items.map(i => NUT[i.k].name + (i.a ? ` ${fmt(i.a)}${NUT[i.k].unit}` : '')).join(', ');
+const tookToday = p => S.took.find(t => t.pill === p.id && t.date === today());
+function pillBox() {
+  return sec('영양제', 'pill', '추가') + list(S.pills.map(p => { const on = !!tookToday(p); return `<div class="row"><button class="checkb" role="checkbox" aria-checked="${on}" aria-label="${esc(p.name)} 오늘 먹음" data-act="take" data-id="${esc(p.id)}"><span class="check">${on ? '✓' : ''}</span></button><button class="grow" data-act="pill" data-id="${esc(p.id)}"><span class="m"><b>${esc(p.name)}</b><span class="sub">${esc(pillText(p.items))}</span></span></button></div>`; }), '먹는 영양제를 등록하면 매일 눌러서 기록할 수 있어요.') + '<button class="row" data-act="nutri"><span class="m"><b>영양 살펴보기</b><span class="sub">내 식사와 영양제에서 더 필요한 영양소</span></span><span class="v">보기</span></button>';
+}
 function meal() {
   const a = recent(S.meals).slice(0, 150), g = a.reduce((m, x) => m.set(x.date, [...(m.get(x.date) || []), x]), new Map());
   const st = weekStart(today()), wkM = S.meals.filter(m => m.date >= st && m.date <= today()), now = a.filter(m => m.date === today()), sharp = shift(today(), -6);
@@ -429,7 +444,7 @@ function meal() {
     const k = kcalSum(ms);
     return sec(dayLabel(d) + (k ? ` <span class="sub num">${kcalText(k.n)}</span>` : '')) + (ph.length ? `<div class="feed">${ph.map((m, i) => `<button data-act="meal" data-id="${esc(m.id)}"><img ${d >= sharp && !i && ph.length % 2 ? 'data-photo' : 'data-thumb'}="${esc(m.photo)}" alt=""><b>${esc(m.text || m.slot)}</b><span class="sub">${[m.text && m.slot, clock(m.time), kcalText(m.kcal)].filter(Boolean).join(' ')}</span></button>`).join('')}</div>` : '') + (words.length ? list(words.map(mealRow)) : '');
   };
-  return `<header><h1>식사</h1><button class="link" data-act="meal">글로 적기</button></header><section class="hero"><h2>오늘 뭐 먹었어요?</h2><div class="plates">${SLOTS.map(tile).join('')}</div>${todayK ? `<p class="kday"><span>오늘 먹은 칼로리${todayK.miss ? `<span class="sub">칼로리 없는 기록 ${todayK.miss}개는 빠졌어요</span>` : ''}</span><b class="num">${kcalText(todayK.n)}</b></p>` : ''}<div class="wkline"><span>${wkM.length ? `이번 주 ${new Set(wkM.map(m => m.date)).size}일, ${wkM.length}번 기록` : '칸을 누르면 사진을 올릴 수 있어요'}</span>${wkM.some(m => m.photo) ? '<button class="link" data-act="mealcut">밥상 네컷</button>' : ''}</div></section>` +
+  return `<header><h1>식사</h1><button class="link" data-act="meal">글로 적기</button></header><section class="hero"><h2>오늘 뭐 먹었어요?</h2><div class="plates">${SLOTS.map(tile).join('')}</div>${kcalBox(todayK)}<div class="wkline"><span>${wkM.length ? `이번 주 ${new Set(wkM.map(m => m.date)).size}일, ${wkM.length}번 기록` : '칸을 누르면 사진을 올릴 수 있어요'}</span>${wkM.some(m => m.photo) ? '<button class="link" data-act="mealcut">밥상 네컷</button>' : ''}</div></section>${pillBox()}` +
     ([...g].map(day).join('') || list([], '밥 사진 한 장이면 충분해요.'));
 }
 
@@ -626,24 +641,103 @@ const remove = (key, old, extra) => async () => {
   toast('삭제했어요');
 };
 
+/* ---------- nutrients ---------- */
+// help and care: wording recognised by 식품의약품안전처. f, m: 2025 한국인 영양소 섭취기준 (보건복지부), ages 12, 15, 19, 30, 50, 65, 75 and up.
+// i: column in foods.txt. ul: daily upper limit by the same ages.
+const AGES = [12, 15, 19, 30, 50, 65, 75];
+const same = (a, b, c) => [a, b, c, c, c, c, c];
+const NUT = {
+  prot: { name: '단백질', unit: 'g', i: 0, help: '근육, 결합조직 등 신체조직을 이루고 효소, 호르몬, 항체를 만드는 데 필요해요.', f: [55, 55, 55, 50, 50, 50, 50], m: [60, 65, 65, 65, 60, 60, 60], rich: ['닭가슴살', '고등어구이', '스테이크 소안심', '두부김치', '삶은 달걀'] },
+  fib: { name: '식이섬유', unit: 'g', i: 1, help: '식이섬유를 보충해요.', care: '물을 충분히 마시면서 드세요.', f: [20, 20, 20, 20, 25, 25, 25], m: [25, 25, 30, 30, 30, 30, 30], rich: ['잡곡밥', '비빔밥', '깻잎나물볶음', '아보카도', '찐 고구마'] },
+  va: { name: '비타민 A', unit: 'μg', i: 4, help: '어두운 곳에서 시각 적응, 피부와 점막 형성과 기능 유지에 필요해요.', f: [650, 650, 650, 650, 600, 600, 600], m: [750, 850, 800, 800, 750, 700, 700], ul: same(2300, 2800, 3000), rich: ['깻잎나물볶음', '비빔밥', '시금치나물 소금', '삼치구이'] },
+  vb1: { name: '비타민 B1', unit: 'mg', help: '탄수화물과 에너지 대사에 필요해요.', f: [1.1, 1.1, 1.1, 1.1, 1.1, 1, .8], m: [1.1, 1.3, 1.2, 1.2, 1.2, 1.1, 1.1] },
+  vb2: { name: '비타민 B2', unit: 'mg', help: '체내 에너지 생성에 필요해요.', f: [1.2, 1.2, 1.2, 1.2, 1.2, 1.1, 1], m: [1.5, 1.7, 1.5, 1.5, 1.5, 1.4, 1.4] },
+  vb6: { name: '비타민 B6', unit: 'mg', help: '단백질 및 아미노산 이용, 혈액의 호모시스테인 수준을 정상으로 유지하는 데 필요해요.', f: same(1.4, 1.4, 1.4), m: same(1.5, 1.5, 1.5), ul: same(40, 45, 50) },
+  fol: { name: '엽산', unit: 'μg', help: '세포와 혈액 생성, 태아 신경관의 정상 발달에 필요해요.', f: same(360, 400, 400), m: same(360, 400, 400), ul: same(800, 900, 1000) },
+  vb12: { name: '비타민 B12', unit: 'μg', help: '정상적인 엽산 대사에 필요해요.', f: same(2.3, 2.4, 2.4), m: same(2.3, 2.4, 2.4) },
+  bio: { name: '비오틴', unit: 'μg', help: '지방, 탄수화물, 단백질 대사와 에너지 생성에 필요해요.', f: same(25, 30, 30), m: same(25, 30, 30) },
+  vc: { name: '비타민 C', unit: 'mg', i: 5, help: '결합조직 형성과 기능 유지, 철의 흡수, 유해산소로부터 세포를 보호하는 데 필요해요.', f: same(90, 100, 100), m: same(90, 100, 100), ul: same(1400, 1600, 2000), rich: ['오렌지', '키위', '딸기', '찐 고구마', '귤'] },
+  vd: { name: '비타민 D', unit: 'μg', i: 6, help: '칼슘과 인의 흡수와 이용, 뼈의 형성과 유지에 필요하고 골다공증 발생 위험 감소에 도움을 줘요.', f: [10, 10, 10, 10, 10, 15, 15], m: [10, 10, 10, 10, 10, 15, 15], ul: same(100, 100, 100), rich: ['연어구이', '삼치구이', '갈치구이', '고등어구이'] },
+  ve: { name: '비타민 E', unit: 'mg', help: '유해산소로부터 세포를 보호하는 데 필요해요.', f: same(11, 12, 12), m: same(11, 12, 12), ul: same(400, 500, 540) },
+  ca: { name: '칼슘', unit: 'mg', i: 2, help: '뼈와 치아 형성, 신경과 근육 기능 유지, 정상적인 혈액응고에 필요하고 골다공증 발생 위험 감소에 도움을 줘요.', f: [850, 700, 650, 650, 750, 750, 750], m: [950, 800, 800, 800, 800, 800, 800], ul: { f: [2500, 2500, 2500, 2000, 2000, 2000, 2000], m: [3000, 3000, 3000, 2500, 2500, 2500, 2500] }, rich: ['멸치볶음', '추어탕', '깻잎나물볶음', '우유'] },
+  mg: { name: '마그네슘', unit: 'mg', help: '에너지 이용, 신경과 근육 기능 유지에 필요해요.', f: [290, 340, 280, 280, 280, 280, 280], m: [320, 410, 360, 380, 380, 380, 380], ul: same(270, 330, 350) },
+  fe: { name: '철', unit: 'mg', i: 3, help: '체내 산소 운반과 혈액 생성, 에너지 생성에 필요해요.', f: [13, 12, 12, 12, 7, 6, 6], m: [11, 11, 8, 8, 8, 8, 7], ul: same(40, 45, 45), rich: ['꼬막찜', '굴밥', '순대', '스테이크 소안심'] },
+  zn: { name: '아연', unit: 'mg', help: '정상적인 면역 기능과 세포분열에 필요해요.', f: [8, 9, 8, 8, 8, 7, 7], m: [8, 10, 10, 10, 10, 9, 9], ul: same(27, 33, 35) },
+  om3: { name: '오메가3', unit: 'mg', help: '혈중 중성지질 개선, 혈행 개선, 기억력 개선, 건조한 눈 개선에 도움을 줄 수 있어요. 먹는 양에 따라 인정된 기능이 달라요.', care: 'EPA와 DHA를 더한 양을 적어 주세요.', f: same(200, 200, 250), m: same(200, 200, 250) },
+  pro: { name: '유산균', help: '유산균 증식 및 유해균 억제, 배변활동 원활, 장 건강에 도움을 줄 수 있어요.' },
+  lut: { name: '루테인', help: '노화로 줄어들 수 있는 황반색소밀도를 유지해 눈 건강에 도움을 줄 수 있어요.', care: '임신, 수유 중이면 피하고, 담배를 피우면 전문가와 상담하세요.' },
+  hya: { name: '히알루론산', help: '피부 보습과 자외선에 의한 피부 손상으로부터 피부 건강을 유지하는 데 도움을 줄 수 있어요.' },
+  col: { name: '콜라겐', help: '제품마다 인정받은 기능이 달라요. 포장지의 기능성 문구를 확인해 주세요.' },
+  mil: { name: '밀크씨슬', help: '간 건강에 도움을 줄 수 있어요.', care: '임신, 수유 중이면 피하세요.' },
+  gar: { name: '가르시니아', help: '탄수화물이 지방으로 합성되는 것을 억제하여 체지방 감소에 도움을 줄 수 있어요.', care: '임신, 수유 중이면 피하세요. 간, 신장, 심장질환, 알레르기, 천식이 있거나 약을 먹고 있으면 전문가와 먼저 상담하세요.' },
+  q10: { name: '코엔자임Q10', help: '항산화와 높은 혈압 감소에 도움을 줄 수 있어요.', care: '수유 중이면 피하고, 항응고제를 먹고 있으면 전문가와 상담하세요.' },
+  gin: { name: '홍삼', help: '면역력 증진, 피로 개선, 혈액 흐름, 기억력 개선, 항산화, 갱년기 여성의 건강에 도움을 줄 수 있어요. 먹는 양에 따라 인정된 기능이 달라요.' },
+  the: { name: '테아닌', help: '스트레스로 인한 긴장 완화에 도움을 줄 수 있어요.', care: '임신, 수유 중이면 피하고, 커피나 녹차와 함께 먹을 때 주의하세요.' },
+  msm: { name: 'MSM', help: '관절 및 연골 건강에 도움을 줄 수 있어요.', care: '신장질환이 있으면 먼저 전문가와 상담하세요.' }
+};
+const EER = { f: [2000, 2000, 2000, 1900, 1700, 1600, 1500], m: [2500, 2700, 2600, 2500, 2200, 2000, 1900] };
+const PILL_CARE = '영양제는 치료약이 아니에요. 약을 먹고 있거나 병이 있거나 임신, 수유 중이면 먼저 의사나 약사와 상의해 주세요.';
+const ageBand = age => AGES.findLastIndex(a => age >= a);
+const limits = (sex, age) => { const b = ageBand(age); return Object.fromEntries(Object.entries(NUT).filter(([, n]) => n.ul).map(([k, n]) => [k, (Array.isArray(n.ul) ? n.ul : n.ul[sex])[b]])); };
+function needs(sex, born) {
+  const age = born ? new Date().getFullYear() - born : 0, b = ageBand(age);
+  if (!sex || b < 0 || age > 110) return null;
+  return { kcal: EER[sex][b], max: limits(sex, age), ...Object.fromEntries(Object.entries(NUT).filter(([, n]) => n[sex]).map(([k, n]) => [k, n[sex][b]])) };
+}
+const median = a => { const b = [...a].sort((x, y) => x - y), m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+// Looks at the last 14 finished days. A day counts only when most of its meals were calculated from the food table,
+// because a half-recorded day would look like a shortage.
+function nutriStats(db) {
+  const days = [];
+  for (let i = 1; i <= 14; i++) {
+    const d = shift(today(), -i), ms = S.meals.filter(m => m.date === d), ok = ms.filter(m => m.foods?.length && !m.hand);
+    if (ok.length < 2 || ok.length * 3 < ms.length * 2) continue;
+    const day = { food: {}, known: {}, pill: {}, all: 0 };
+    for (const f of ok.flatMap(m => m.foods)) {
+      const v = db.names.get(f.n)?.v, kc = f.k * f.g * f.x / 100; day.all += kc;
+      for (const [k, n] of Object.entries(NUT)) if (n.i !== undefined && v && v[n.i] !== null) { day.food[k] = (day.food[k] || 0) + v[n.i] * f.g * f.x / 100; day.known[k] = (day.known[k] || 0) + kc; }
+    }
+    for (const t of S.took.filter(t => t.date === d)) for (const it of t.items) day.pill[it.k] = (day.pill[it.k] || 0) + it.a;
+    days.push(day);
+  }
+  const out = { days: days.length, n: {} };
+  if (days.length) for (const [k, n] of Object.entries(NUT)) {
+    const all = sum(days, d => d.all), known = sum(days, d => d.known[k] || 0);
+    out.n[k] = { got: median(days.map(d => (d.food[k] || 0) + (d.pill[k] || 0))), pill: median(days.map(d => d.pill[k] || 0)), sure: n.i !== undefined && all > 0 && known / all >= .7 };
+  }
+  return out;
+}
+function nutriHtml(need, st, db) {
+  const daily = S.pills.flatMap(p => p.items), over = Object.entries(need.max).map(([k, max]) => [k, sum(daily.filter(i => i.k === k), i => i.a), max]).filter(x => x[1] > x[2]);
+  const q = (k, v) => `${v >= 100 ? Math.round(v).toLocaleString('ko-KR') : fmt(v)}${NUT[k].unit}`;
+  const warn = over.map(([k, a, max]) => `<p class="warn"><b>${NUT[k].name}</b> 등록한 영양제를 다 먹으면 ${q(k, a)}로, 하루 상한 ${q(k, max)}을 넘어요. 약사나 의사와 상의해 주세요.</p>`).join('');
+  const food = Object.keys(NUT).filter(k => NUT[k].i !== undefined), foot = `<p class="sub">먹은 음식을 표의 보통 1인분으로 계산한 어림값이에요. 병원 검사처럼 몸 상태를 알려주는 것은 아니에요. ${PILL_CARE}</p><p class="sub">기준: 2025 한국인 영양소 섭취기준(보건복지부). 임신, 수유 중이면 기준이 달라요.</p>`;
+  const extra = [...new Set(daily.map(i => i.k))].filter(k => NUT[k].i === undefined && need[k]), pills = extra.length ? `<h3>영양제로 챙기는 것</h3><p class="sub">음식에 얼마나 들었는지 자료가 없어서, 영양제 양만 보여드려요.</p>${extra.map(k => { const a = sum(daily.filter(i => i.k === k), i => i.a); return `<div class="nu"><span><b>${NUT[k].name}</b></span><span class="num">${a ? `${q(k, a)} / ${q(k, need[k])}` : '함량을 안 적었어요'}</span></div>`; }).join('')}` : '';
+  if (st.days < 3) return `${warn}<h3>아직 기록이 조금 모자라요</h3><p>하루 두 끼 넘게 음식 이름을 적은 날이 <b>3일</b> 모이면 더 필요한 영양소를 알려드려요. 지금 <b class="num">${st.days}일</b> 모였어요.</p><p class="sub">오늘은 아직 끝나지 않아서 내일부터 세요. 적게 기록한 날까지 세면 부족하다고 잘못 나올 수 있어요.</p>${pills}<h3>내 하루 기준</h3>${food.map(k => `<div class="nu"><span><b>${NUT[k].name}</b></span><span class="num">${q(k, need[k])}</span></div>`).join('')}${foot}`;
+  const rows = food.map(k => ({ k, ...st.n[k], pct: st.n[k].got / need[k] })).sort((a, b) => a.pct - b.pct), low = rows.filter(r => r.sure && r.pct < .7), ok = rows.filter(r => r.sure && r.pct >= .7), un = rows.filter(r => !r.sure);
+  const line = r => `<div class="nu"><span><b>${NUT[r.k].name}</b></span><span class="num">${q(r.k, r.got)} / ${q(r.k, need[r.k])}</span></div>${bar(r.got, need[r.k])}`;
+  const rich = k => NUT[k].rich.map(n => db.names.get(n)).filter(f => f?.v?.[NUT[k].i]).sort((a, b) => b.v[NUT[k].i] * b.g - a.v[NUT[k].i] * a.g).map(f => `${f.n} ${q(k, f.v[NUT[k].i] * f.g / 100)}`).slice(0, 4).join(', ');
+  return `${warn}<p class="sub">지난 2주 중 잘 기록한 ${st.days}일의 보통 하루예요. 영양제도 더했어요.</p><h3>${low.length ? '더 챙기면 좋은 영양소' : '기록으로는 크게 모자란 것이 없어요'}</h3>${low.map(r => `<div class="low">${line(r)}<p>${NUT[r.k].help}</p><p class="sub">1인분에 많이 든 음식: ${esc(rich(r.k))}</p>${r.k === 'vd' ? '<p class="sub">비타민 D는 햇빛을 쬐면 몸에서도 만들어져서 실제로는 더 많을 수 있어요.</p>' : ''}</div>`).join('')}${ok.length ? '<h3>잘 챙기고 있어요</h3>' + ok.map(line).join('') : ''}${un.length ? `<h3>아직 알 수 없어요</h3><p class="sub">${un.map(r => NUT[r.k].name).join(', ')}${josaEun(NUT[un.at(-1).k].name)} 먹은 음식 중에 자료가 없는 것이 많아요. 브랜드 메뉴는 단백질만 나와 있어요.</p>` : ''}${pills}${foot}`;
+}
+
 /* ---------- calories ---------- */
 // foods.txt: official dish data (식품의약품안전처), one food per line. Loaded once, when a meal is opened.
 const foodKey = s => [['계란', '달걀'], ['프라이', '후라이'], ['돈까스', '돈가스'], ['떡볶기', '떡볶이'], ['자장면', '짜장면'], ['라테', '라떼'], ['케익', '케이크'], ['쥬스', '주스']].reduce((t, [a, b]) => t.replaceAll(a, b), s.toLowerCase().replace(/[\s()/·,]/g, ''));
-let foodsP = null;
+let foodsP = null, foodsDb = null;
 const loadFoods = () => foodsP ||= fetch('foods.txt').then(r => { if (!r.ok) throw Error('foods ' + r.status); return r.text(); }).then(t => {
-  const all = [], exact = new Map(), alias = []; let brand = false;
+  const all = [], exact = new Map(), names = new Map(), alias = []; let brand = false;
   for (const line of t.split('\n')) {
     if (line === '#') { brand = true; continue; }
     const c = line.split('\t');
     if (c[0][0] === '=') { alias.push([foodKey(c[0].slice(1)), foodKey(c[1])]); continue; }
     if (c.length < 4) continue;
-    const f = { n: c[0], g: +c[1], u: c[2], k: +c[3], l: c[4] || '', brand, key: foodKey(c[0]) };
+    const f = { n: c[0], g: +c[1], u: c[2], k: +c[3], l: c[4] || '', brand, key: foodKey(c[0]), v: c[5] ? Array.from({ length: 7 }, (_, i) => { const x = c[5].split(',')[i]; return x ? +x : null; }) : null };
     // Whole pizzas and cakes are eaten by the slice.
     if (/피자|케이크/.test(f.n) && f.g >= 350) { f.g = Math.round(f.g / 8); f.l = '1/8조각'; }
-    all.push(f); if (!exact.has(f.key)) exact.set(f.key, f);
+    all.push(f); if (!names.has(f.n)) names.set(f.n, f); if (!exact.has(f.key)) exact.set(f.key, f);
   }
   for (const [a, b] of alias) if (exact.has(b)) exact.set(a, exact.get(b));
-  return { all, exact };
+  return foodsDb = { all, exact, names };
 }).catch(e => { foodsP = null; throw e; });
 function nearFoods(db, q) {
   const words = q.trim().split(/\s+/).map(foodKey).filter(Boolean), key = foodKey(q);
@@ -948,8 +1042,63 @@ const FORM = {
     $('#clip', sheet).onclick = clip;
     $('#tpl', sheet).onclick = async () => { try { await navigator.clipboard.writeText(HEALTH_TEMPLATE); toast('양식을 복사했어요'); } catch { toast('양식을 길게 눌러 복사해 주세요'); } };
   },
+  me() {
+    show('하루 목표 칼로리', F('목표 (kcal)', 'goal', S.kcalGoal || '', 'inputmode="numeric" maxlength="5" placeholder="비워 두면 목표 없음"') + '<div id="eer"></div>' + pick('성별', 'sex', ['여자', '남자'], S.sex === 'f' ? '여자' : S.sex === 'm' ? '남자' : '') + F('태어난 해', 'born', S.born || '', 'inputmode="numeric" maxlength="4" placeholder="예) 1998"') + '<p class="sub">성별과 나이는 하루에 필요한 칼로리와 영양소를 알려줄 때만 써요. 이 기기 밖으로 나가지 않아요.</p>',
+      async d => {
+        const goal = Math.round(number(d.goal)), born = Math.round(number(d.born)), y = new Date().getFullYear();
+        if (goal && goal < 800) return '800kcal보다 낮은 목표는 몸에 무리가 될 수 있어 넣을 수 없어요';
+        if (goal > 9999) return '목표를 다시 확인해 주세요';
+        if (d.born && (born < y - 110 || born > y)) return '태어난 해를 네 자리로 적어 주세요';
+        const old = [S.kcalGoal, S.sex, S.born];
+        S.kcalGoal = goal; S.sex = d.sex === '여자' ? 'f' : d.sex === '남자' ? 'm' : ''; S.born = born;
+        try { await save(); } catch (e) { [S.kcalGoal, S.sex, S.born] = old; throw e; }
+        toast('저장했어요');
+      });
+    const box = $('#eer', sheet), g = $('[name=goal]', sheet), b = $('[name=born]', sheet), x = $('[name=sex]', sheet);
+    const draw = () => {
+      const sex = x.value === '여자' ? 'f' : x.value === '남자' ? 'm' : '', need = needs(sex, Math.round(number(b.value)))?.kcal, goal = number(g.value);
+      box.innerHTML = need ? `<p class="sub">같은 나이 ${x.value}에게 하루 필요한 양은 보통 <b class="num">${kcalText(need)}</b>예요. 키와 활동량에 따라 달라요.</p>${goal === need ? '' : '<button type="button" class="link" id="use">이 값으로 넣기</button>'}${goal && goal < need * .7 ? '<p class="warn">필요한 양보다 많이 낮은 목표예요. 오래 이어갈 계획이면 의사나 영양사와 먼저 상의해 주세요.</p>' : ''}` : '<p class="sub">성별과 태어난 해를 넣으면 필요한 양을 알려드려요.</p>';
+      const u = $('#use', box); if (u) u.onclick = () => { g.value = need; draw(); };
+    };
+    g.oninput = b.oninput = e => { e.target.value = e.target.value.replace(/\D/g, ''); draw(); };
+    sheet.querySelector('form').addEventListener('picked', draw); draw();
+  },
+  pill(id) {
+    const o = S.pills.find(p => p.id === id), on = new Map((o?.items || []).map(i => [i.k, i.a ? String(i.a) : '']));
+    let iu = false;
+    show(o ? '영양제 수정' : '영양제 추가', F('이름', 'name', o?.name, 'maxlength="60" placeholder="예) 아침 종합비타민"') + `<div class="lab">들어 있는 것을 모두 골라 주세요</div><div class="chips" id="ing" style="margin-top:6px">${Object.entries(NUT).filter(([, n]) => n.help).map(([k, n]) => `<button type="button" data-ing="${k}" aria-pressed="${on.has(k)}">${n.name}</button>`).join('')}</div><div id="amts"></div><div id="does" aria-live="polite"></div>`,
+      d => {
+        const name = d.name.trim(), items = [...on].map(([k, a]) => ({ k, a: amount(k, a) }));
+        if (!items.length) return '들어 있는 영양소를 하나 이상 골라 주세요';
+        return put('pills', o, { name: name || items.slice(0, 2).map(i => NUT[i.k].name).join(', '), items });
+      }, { del: o && remove('pills', o) });
+    const amts = $('#amts', sheet), does = $('#does', sheet), amount = (k, a) => k === 'vd' && iu ? number(a) / 40 : number(a);
+    const tell = () => {
+      const mine = [...on].map(([k, a]) => ({ k, a: amount(k, a) })), rest = S.pills.filter(p => p !== o).flatMap(p => p.items), need = needs(S.sex, S.born);
+      does.innerHTML = mine.length ? '<h3>이런 도움을 줘요</h3>' + mine.map(({ k, a }) => {
+        const n = NUT[k], all = a + sum(rest.filter(i => i.k === k), i => i.a), max = need ? need.max[k] : limits('f', 30)[k];
+        return `<div class="does"><b>${n.name}</b>${need?.[k] && n.unit ? `<span class="sub num">하루 기준 ${fmt(need[k])}${n.unit}${a ? `, 이 영양제로 ${Math.round(a / need[k] * 100)}%` : ''}</span>` : ''}<p>${n.help}</p>${max && all > max ? `<p class="warn">영양제만 더해도 ${fmt(all)}${n.unit}로, 하루 상한 ${fmt(max)}${n.unit}을 넘어요. 포장지의 양을 다시 확인하고 약사나 의사와 상의해 주세요.</p>` : ''}${n.care ? `<p class="sub">${n.care}</p>` : ''}</div>`;
+      }).join('') + `<p class="sub">${PILL_CARE}</p>` : '';
+    };
+    const rows = () => {
+      const a = [...on.keys()].filter(k => NUT[k].unit);
+      amts.innerHTML = a.length ? `<p class="sub" style="margin-top:16px">하루에 먹는 양에 들어 있는 함량이에요. 포장지에 적혀 있고, 모르면 비워도 돼요.</p><div class="two">${a.map(k => `<label>${NUT[k].name} (${k === 'vd' && iu ? 'IU' : NUT[k].unit})<input data-amt="${k}" inputmode="decimal" maxlength="8" autocomplete="off" value="${esc(on.get(k))}"></label>`).join('')}</div>${on.has('vd') ? `<button type="button" class="link" id="iu">비타민 D를 ${iu ? 'μg' : 'IU'}로 적기</button>` : ''}` : '';
+      amts.querySelectorAll('input').forEach(i => i.oninput = () => { on.set(i.dataset.amt, i.value); tell(); });
+      const u = $('#iu', amts); if (u) u.onclick = () => { const v = number(on.get('vd')); iu = !iu; if (v) on.set('vd', String(Math.round((iu ? v * 40 : v / 40) * 100) / 100)); rows(); };
+      tell();
+    };
+    $('#ing', sheet).onclick = e => { const b = e.target.closest('[data-ing]'); if (!b) return; const k = b.dataset.ing; on.has(k) ? on.delete(k) : on.set(k, ''); b.setAttribute('aria-pressed', on.has(k)); rows(); };
+    rows();
+  },
+  nutri() {
+    const need = needs(S.sex, S.born);
+    if (!need) { show('영양 살펴보기', '<p>성별과 나이에 따라 필요한 양이 달라요. 먼저 두 가지만 알려주세요.</p><button type="button" class="ghost" data-act="me">성별과 태어난 해 넣기</button>' + (S.born && ateAge() < 12 ? '<p class="sub">12세부터 볼 수 있어요.</p>' : '')); return; }
+    show('영양 살펴보기', '<div id="nu" aria-live="polite"><p class="sub">계산하는 중이에요</p></div>');
+    const box = $('#nu', sheet);
+    loadFoods().then(db => { if (box.isConnected) box.innerHTML = nutriHtml(need, nutriStats(db), db); }, e => { console.error(e); if (box.isConnected) box.innerHTML = '<p>음식 표를 못 불러왔어요. 인터넷에 연결한 뒤 다시 열어 주세요.</p>'; });
+  },
   settings() {
-    show('설정', `<p class="sub">모든 기록은 이 기기 안에만 저장돼요. 홈 화면에서 앱을 지우면 기록도 사라질 수 있으니 백업해 두세요.</p><p class="sub">마지막 백업: ${S.lastBackup ? dayLabel(S.lastBackup) : '없음'}</p><button type="button" class="ghost" data-act="export">백업 파일 내보내기</button><label class="ghost" style="display:grid;place-items:center;min-height:44px;color:var(--ink);font-size:16px;position:relative">백업 파일 불러오기<input type="file" id="imp" accept=".json,application/json" style="position:absolute;inset:0;opacity:0;margin:0"></label><p class="sub">백업 파일은 암호화되지 않아요. 가계부와 사진이 들어 있으니 안전한 곳에 두세요.</p><p class="sub">칼로리 자료: 식품의약품안전처, 농촌진흥청 식품영양성분 정보(공공데이터포털)</p><p class="sub">모아미 버전 ${VERSION}</p>`);
+    show('설정', `<p class="sub">모든 기록은 이 기기 안에만 저장돼요. 홈 화면에서 앱을 지우면 기록도 사라질 수 있으니 백업해 두세요.</p><p class="sub">마지막 백업: ${S.lastBackup ? dayLabel(S.lastBackup) : '없음'}</p><button type="button" class="ghost" data-act="export">백업 파일 내보내기</button><label class="ghost" style="display:grid;place-items:center;min-height:44px;color:var(--ink);font-size:16px;position:relative">백업 파일 불러오기<input type="file" id="imp" accept=".json,application/json" style="position:absolute;inset:0;opacity:0;margin:0"></label><p class="sub">백업 파일은 암호화되지 않아요. 가계부와 사진이 들어 있으니 안전한 곳에 두세요.</p><p class="sub">칼로리 자료: 식품의약품안전처, 농촌진흥청 식품영양성분 정보(공공데이터포털)</p><p class="sub">영양소 기준: 2025 한국인 영양소 섭취기준(보건복지부). 영양제 설명: 식품의약품안전처가 인정한 기능성 내용</p><p class="sub">모아미 버전 ${VERSION}</p>`);
     $('#imp', sheet).onchange = e => e.target.files[0] && restore(e.target.files[0]);
   }
 };
@@ -989,6 +1138,12 @@ async function restore(file) {
 }
 
 const ACT = {
+  take: async id => {
+    const p = S.pills.find(x => x.id === id), t = p && tookToday(p), before = S.took; if (!p) return;
+    S.took = t ? before.filter(x => x !== t) : [...before, { id: uid(), date: today(), pill: p.id, name: p.name, items: p.items }];
+    render();
+    try { await save(); } catch (e) { S.took = before; render(); throw e; }
+  },
   tab: id => { tab = id; render(); scrollTo(0, 0); },
   day: id => { sel = id; render(); },
   month: () => { tab = 'month'; cal = sel.slice(0, 7); render(); scrollTo(0, 0); },
