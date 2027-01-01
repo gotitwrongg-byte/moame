@@ -60,7 +60,9 @@ function normalize(x) {
 /* ---------- view state ---------- */
 let tab = 'home', sel = today(), known = today(), wk = 'gym', metric = 'w', mon = today().slice(0, 7), money = 'book', cal = today().slice(0, 7);
 let timer;
-function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(timer); timer = setTimeout(() => e.classList.remove('on'), 2400); }
+// An open dialog covers the whole page, so the message has to sit inside it to be seen.
+const note = $('#toast');
+function toast(t) { const e = note, home = sheet.open ? sheet : document.body; if (e.parentNode !== home) home.append(e); e.textContent = t; e.classList.add('on'); clearTimeout(timer); timer = setTimeout(() => e.classList.remove('on'), 2400); }
 
 const TABS = { home: '오늘', work: '운동', meal: '식사', money: '자산' };
 const row = (act, id, title, sub, val = '', cls = '') => `<button class="row" data-act="${act}" data-id="${esc(id)}"><span class="m"><b>${esc(title)}</b>${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</span><span class="v num ${cls}">${esc(val)}</span></button>`;
@@ -572,7 +574,7 @@ sheet.addEventListener('click', e => {
 const vv = window.visualViewport;
 const fit = () => { const gap = Math.max(0, innerHeight - vv.height - vv.offsetTop), up = gap > 80; sheet.style.marginBottom = up ? gap + 'px' : ''; sheet.style.maxHeight = up ? vv.height - 12 + 'px' : ''; };
 vv?.addEventListener('resize', fit); vv?.addEventListener('scroll', fit);
-sheet.addEventListener('close', () => { if (S.draft && !sheet.open) render(); });
+sheet.addEventListener('close', () => { document.body.append(note); if (S.draft && !sheet.open) render(); });
 sheet.addEventListener('input', e => { if ('won' in e.target.dataset) e.target.value = money0(+e.target.value.replace(/\D/g, '').slice(0, 13)); });
 async function put(key, old, rec, extra) {
   const before = S[key];
@@ -694,7 +696,7 @@ const FORM = {
     const setRow = (s = {}) => `<div class="set"><span class="sub num"></span><input aria-label="무게 kg" placeholder="kg" ${DEC} data-w value="${s.w || ''}"><input aria-label="횟수" placeholder="회" inputmode="numeric" data-r value="${s.r || ''}"><button type="button" class="icon" data-rm aria-label="세트 삭제">×</button></div>`;
     show(o ? '헬스 수정' : '헬스 기록', F('종목', 'name', o?.name, 'placeholder="예: 스쿼트" maxlength="60"') + (o ? '' : fills('name', used.length ? used : ['스쿼트', '벤치프레스', '데드리프트', '랫풀다운'])) + `<div class="sub" id="prev" style="margin-top:8px"></div><div class="lab">세트</div><div class="set head sub" aria-hidden="true"><span></span><span>kg</span><span>회</span><span></span></div><div id="sets">${(o?.sets.length ? o.sets : [{}]).map(setRow).join('')}</div><button type="button" class="ghost" id="more">세트 추가</button>` + dateF(o),
       d => {
-        const sets = [...sheet.querySelectorAll('.set')].map(r => ({ w: number($('[data-w]', r).value), r: Math.round(number($('[data-r]', r).value)) })).filter(s => s.r);
+        const sets = [...sheet.querySelectorAll('#sets .set')].map(r => ({ w: number($('[data-w]', r).value), r: Math.round(number($('[data-r]', r).value)) })).filter(s => s.r);
         if (!d.name.trim()) return '종목을 적어 주세요';
         if (!sets.length) return '횟수를 1세트 이상 적어 주세요';
         if (!d.date) return '날짜를 골라 주세요';
