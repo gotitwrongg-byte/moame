@@ -170,3 +170,11 @@ label input.huge{font-size:40px;font-weight:600;letter-spacing:-1.8px;min-height
 #sheet #toast{bottom:calc(env(safe-area-inset-bottom) + 84px);background:var(--accent);color:var(--on)}
 button:active,.pill:active,.primary:active{opacity:.6}
 .primary{touch-action:manipulation}
+.kday{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0 0;font-size:15px}.kday .sub{display:block}.kday b{font-size:24px;letter-spacing:-.6px;white-space:nowrap}
+.sec h2 .sub{margin-left:6px}
+.food{border-bottom:1px solid var(--line);padding:6px 0}.food p{margin:8px 0;font-size:15px}
+.fl{display:flex;align-items:center;gap:8px}.fl>button{flex:1;min-width:0;min-height:48px;text-align:left}.fl>button b{display:block;font-size:16px;overflow-wrap:anywhere}.fl>button .sub{display:block;text-decoration:underline;text-underline-offset:3px}
+.fl>b{min-width:78px;text-align:right;white-space:nowrap}
+.step{display:flex;border:1px solid var(--line);border-radius:22px;flex:none}.step button{width:44px;height:44px;text-align:center;font-size:20px}
+.near{display:grid;margin:2px 0 6px;padding-left:12px;border-left:2px solid var(--line)}.near button{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;text-align:left;font-size:15px}.near .sub{display:block}.near b{white-space:nowrap}
+.kfoot{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;margin-top:4px}

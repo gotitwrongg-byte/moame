@@ -20,7 +20,7 @@ const METRICS = { w: ['몸무게', 'kg'], fat: ['체지방률', '%'], mus: ['골
 /* ---------- storage: everything stays in this device's IndexedDB ---------- */
 const blank = () => ({ workouts: [], body: [], meals: [], tx: [], fixed: [], goals: [], steps: [], routines: [], shots: [], draft: null, height: 0, budget: 0, lastBackup: '' });
 let S = blank(), db = null, loaded = false;
-const VERSION = '11';
+const VERSION = '12';
 // iPhones may cut or freeze the storage connection while the app sleeps. Every read and write
 // therefore has a time limit, and is tried again once on a fresh connection.
 const limit = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new DOMException('no answer', 'TimeoutError')), ms); })]).finally(() => clearTimeout(t)); };
@@ -50,6 +50,8 @@ async function save(extra) {
 }
 
 // Backup files are untrusted input: rebuild every record with known fields and types.
+// null means the calories are unknown, 0 is a real value (sparkling water).
+const kcalNum = v => { const n = v === null || v === undefined || v === '' ? NaN : parseFloat(String(v).replace(/,/g, '')); return Number.isFinite(n) && n >= 0 ? Math.min(99999, Math.round(n)) : null; };
 function normalize(x) {
   const arr = a => Array.isArray(a) ? a.filter(r => r && typeof r === 'object') : [];
   const str = (v, n = 500) => typeof v === 'string' ? v.slice(0, n) : '';
@@ -64,7 +66,7 @@ function normalize(x) {
     draft: dr && { name: str(dr.name, 40), date: date(dr.date), items: arr(dr.items).map(i => ({ name: str(i.name, 60), sets: sets(i.sets) })) },
     workouts: arr(x.workouts).map(r => ({ id: id(r.id), date: date(r.date), type: r.type === 'cardio' ? 'cardio' : 'gym', name: str(r.name, 60), sets: arr(r.sets).map(s => ({ w: number(s.w), r: number(s.r) })), km: number(r.km), min: number(r.min), memo: str(r.memo), src: src(r.src) })),
     body: arr(x.body).map(r => ({ id: id(r.id), date: date(r.date), w: number(r.w), fat: number(r.fat), mus: number(r.mus), photo: /^[\w-]{1,40}$/.test(r.photo || '') ? r.photo : '', src: src(r.src) })),
-    meals: arr(x.meals).map(r => ({ id: id(r.id), date: date(r.date), time: /^\d\d:\d\d$/.test(r.time) ? r.time : '', slot: SLOTS.includes(r.slot) ? r.slot : '간식', text: str(r.text), photo: /^[\w-]{1,40}$/.test(r.photo || '') ? r.photo : '' })),
+    meals: arr(x.meals).map(r => ({ id: id(r.id), date: date(r.date), time: /^\d\d:\d\d$/.test(r.time) ? r.time : '', slot: SLOTS.includes(r.slot) ? r.slot : '간식', text: str(r.text), photo: /^[\w-]{1,40}$/.test(r.photo || '') ? r.photo : '', kcal: kcalNum(r.kcal), hand: r.hand === true, foods: arr(r.foods).slice(0, 30).map(f => ({ t: str(f.t, 80), n: str(f.n, 120), g: number(f.g), u: f.u === 'ml' ? 'ml' : 'g', k: number(f.k), l: str(f.l, 20), x: number(f.x) })).filter(f => f.t && f.n && f.g && f.x) })),
     tx: arr(x.tx).map(r => ({ id: id(r.id), date: date(r.date), kind: kind(r.kind), amt: number(r.amt), cat: str(r.cat, 20) || '기타', memo: str(r.memo), fixId: str(r.fixId, 40) })),
     fixed: arr(x.fixed).map(r => ({ id: id(r.id), name: str(r.name, 60), amt: number(r.amt), day: Math.min(31, Math.max(1, Math.round(number(r.day)))), cat: str(r.cat, 20) || '기타' })),
     goals: arr(x.goals).map(r => ({ id: id(r.id), name: str(r.name, 60), target: number(r.target), saved: number(r.saved) })),
@@ -111,7 +113,9 @@ const workRow = (w, d) => w.type === 'gym'
   ? row('gym', w.id, w.name, (d ? dayLabel(w.date) + ' · ' : '') + w.sets.map(s => `${s.w ? fmt(s.w) + 'kg×' : ''}${fmt(s.r)}회`).join(', '), w.sets.length + '세트')
   : row('cardio', w.id, w.name, [d && dayLabel(w.date), w.min && fmt(w.min) + '분', w.km && w.min && pace(w), w.memo].filter(Boolean).join(' · '), w.km ? fmt(w.km) + 'km' : fmt(w.min) + '분');
 const pace = w => { const s = Math.round(w.min * 60 / w.km); return `${Math.floor(s / 60)}'${pad(s % 60)}"/km`; };
-const mealRow = m => row('meal', m.id, m.text || m.slot + ' 사진', [m.text && m.slot, m.time].filter(Boolean).join(' · '));
+const kcalText = n => n === null || n === undefined ? '' : Math.round(n).toLocaleString('ko-KR') + 'kcal';
+const kcalSum = ms => { const a = ms.filter(m => kcalNum(m.kcal) !== null); return a.length ? { n: sum(a, m => m.kcal), miss: ms.length - a.length } : null; };
+const mealRow = m => row('meal', m.id, m.text || m.slot + ' 사진', [m.text && m.slot, m.time].filter(Boolean).join(' · '), kcalText(m.kcal));
 const txRow = (t, d) => row('tx', t.id, t.memo || t.cat, [d && dayLabel(t.date), t.memo && t.cat].filter(Boolean).join(' · '), (t.kind === 'in' ? '+' : '−') + won(t.amt), t.kind === 'in' ? 'in' : '');
 const bmi = w => S.height && w ? fmt(w / (S.height / 100) ** 2) : '';
 const bodyText = b => Object.entries(METRICS).filter(([k]) => b[k]).map(([k, [n, u]]) => `${n} ${fmt(b[k])}${u}`).concat(bmi(b.w) ? 'BMI ' + bmi(b.w) : []).join(' · ') || '사진';
@@ -419,11 +423,13 @@ function meal() {
     return m ? `<button data-act="meal" data-id="${esc(m.id)}" aria-label="${slot}, ${esc(m.text || '사진')}"><span class="ph">${m.photo ? `<img data-thumb="${esc(m.photo)}" alt="">` : `<em>${esc(m.text)}</em>`}</span>${slot}</button>`
       : `<label><span class="ph"><i aria-hidden="true">+</i></span>${slot}<input type="file" accept="image/*" class="hid" data-mealshot="${slot}" aria-label="${slot} 사진 올리기"></label>`;
   };
+  const todayK = kcalSum(now);
   const day = ([d, ms]) => {
     const all = [...ms].reverse(), ph = all.filter(m => m.photo), words = all.filter(m => !m.photo);
-    return sec(dayLabel(d)) + (ph.length ? `<div class="feed">${ph.map((m, i) => `<button data-act="meal" data-id="${esc(m.id)}"><img ${d >= sharp && !i && ph.length % 2 ? 'data-photo' : 'data-thumb'}="${esc(m.photo)}" alt=""><b>${esc(m.text || m.slot)}</b><span class="sub">${[m.text && m.slot, clock(m.time)].filter(Boolean).join(' ')}</span></button>`).join('')}</div>` : '') + (words.length ? list(words.map(mealRow)) : '');
+    const k = kcalSum(ms);
+    return sec(dayLabel(d) + (k ? ` <span class="sub num">${kcalText(k.n)}</span>` : '')) + (ph.length ? `<div class="feed">${ph.map((m, i) => `<button data-act="meal" data-id="${esc(m.id)}"><img ${d >= sharp && !i && ph.length % 2 ? 'data-photo' : 'data-thumb'}="${esc(m.photo)}" alt=""><b>${esc(m.text || m.slot)}</b><span class="sub">${[m.text && m.slot, clock(m.time), kcalText(m.kcal)].filter(Boolean).join(' ')}</span></button>`).join('')}</div>` : '') + (words.length ? list(words.map(mealRow)) : '');
   };
-  return `<header><h1>식사</h1><button class="link" data-act="meal">글로 적기</button></header><section class="hero"><h2>오늘 뭐 먹었어요?</h2><div class="plates">${SLOTS.map(tile).join('')}</div><div class="wkline"><span>${wkM.length ? `이번 주 ${new Set(wkM.map(m => m.date)).size}일, ${wkM.length}번 기록` : '칸을 누르면 사진을 올릴 수 있어요'}</span>${wkM.some(m => m.photo) ? '<button class="link" data-act="mealcut">밥상 네컷</button>' : ''}</div></section>` +
+  return `<header><h1>식사</h1><button class="link" data-act="meal">글로 적기</button></header><section class="hero"><h2>오늘 뭐 먹었어요?</h2><div class="plates">${SLOTS.map(tile).join('')}</div>${todayK ? `<p class="kday"><span>오늘 먹은 칼로리${todayK.miss ? `<span class="sub">칼로리 없는 기록 ${todayK.miss}개는 빠졌어요</span>` : ''}</span><b class="num">${kcalText(todayK.n)}</b></p>` : ''}<div class="wkline"><span>${wkM.length ? `이번 주 ${new Set(wkM.map(m => m.date)).size}일, ${wkM.length}번 기록` : '칸을 누르면 사진을 올릴 수 있어요'}</span>${wkM.some(m => m.photo) ? '<button class="link" data-act="mealcut">밥상 네컷</button>' : ''}</div></section>` +
     ([...g].map(day).join('') || list([], '밥 사진 한 장이면 충분해요.'));
 }
 
@@ -619,6 +625,113 @@ const remove = (key, old, extra) => async () => {
   try { await save(extra); } catch (e) { S[key] = before; throw e; }
   toast('삭제했어요');
 };
+
+/* ---------- calories ---------- */
+// foods.txt: official dish data (식품의약품안전처), one food per line. Loaded once, when a meal is opened.
+const foodKey = s => [['계란', '달걀'], ['프라이', '후라이'], ['돈까스', '돈가스'], ['떡볶기', '떡볶이'], ['자장면', '짜장면'], ['라테', '라떼'], ['케익', '케이크'], ['쥬스', '주스']].reduce((t, [a, b]) => t.replaceAll(a, b), s.toLowerCase().replace(/[\s()/·,]/g, ''));
+let foodsP = null;
+const loadFoods = () => foodsP ||= fetch('foods.txt').then(r => { if (!r.ok) throw Error('foods ' + r.status); return r.text(); }).then(t => {
+  const all = [], exact = new Map(), alias = []; let brand = false;
+  for (const line of t.split('\n')) {
+    if (line === '#') { brand = true; continue; }
+    const c = line.split('\t');
+    if (c[0][0] === '=') { alias.push([foodKey(c[0].slice(1)), foodKey(c[1])]); continue; }
+    if (c.length < 4) continue;
+    const f = { n: c[0], g: +c[1], u: c[2], k: +c[3], l: c[4] || '', brand, key: foodKey(c[0]) };
+    // Whole pizzas and cakes are eaten by the slice.
+    if (/피자|케이크/.test(f.n) && f.g >= 350) { f.g = Math.round(f.g / 8); f.l = '1/8조각'; }
+    all.push(f); if (!exact.has(f.key)) exact.set(f.key, f);
+  }
+  for (const [a, b] of alias) if (exact.has(b)) exact.set(a, exact.get(b));
+  return { all, exact };
+}).catch(e => { foodsP = null; throw e; });
+function nearFoods(db, q) {
+  const words = q.trim().split(/\s+/).map(foodKey).filter(Boolean), key = foodKey(q);
+  if (key.length < 2) return [];
+  const score = f => (f.brand ? 4 : 0) + (f.key.startsWith(key) ? 0 : f.key.endsWith(key) ? 1 : 2);
+  let found = db.all.filter(f => f.key.includes(key) || words.every(w => f.key.includes(w)));
+  if (!found.length && words.length > 1) { const w = words.filter(x => x.length > 1 && db.all.some(f => f.key.includes(x))).sort((a, b) => b.length - a.length)[0]; if (w) found = db.all.filter(f => f.key.includes(w)); }
+  return found.map(f => [score(f), f.key.length, f]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, 6).map(x => x[2]);
+}
+const AMT = '(?:인분|그릇|공기|접시|조각|줄|잔|개|알|판|캔|병|컵|쪽|줌|장|팩|kg|g|ml)';
+// "김밥 2줄, 라면" -> [{ name, n, unit }]
+function splitFoods(text, db) {
+  const out = [], one = p => {
+    const lead = p.match(new RegExp(`^(\\d+(?:\\.\\d+)?)\\s*(${AMT})\\s+(.+)$`, 'i')); if (lead) p = `${lead[3]} ${lead[1]}${lead[2]}`;
+    const m = p.match(new RegExp(`^(.*?\\S)(?:\\s*(\\d+(?:\\.\\d+)?)|\\s+(반|한|두|세|네))\\s*(${AMT})?$`, 'i'));
+    const exact = db?.exact.has(foodKey(p));
+    return m && !exact ? { t: p, name: m[1], n: m[2] ? +m[2] : { 반: .5, 한: 1, 두: 2, 세: 3, 네: 4 }[m[3]], unit: (m[4] || '').toLowerCase() } : { t: p, name: p, n: 0, unit: '' };
+  };
+  for (const p of text.replace(/([가-힣])(?:이랑|랑|하고)\s+/g, '$1, ').split(/[,\n+&]|그리고/).map(x => x.trim()).filter(Boolean)) {
+    const whole = one(p);
+    if (!db || db.exact.has(foodKey(whole.name)) || !/\s/.test(p)) { out.push(whole); continue; }
+    // "김치찌개 공기밥 2공기": split on spaces only when every piece is a known food.
+    const bits = []; for (const w of p.split(/\s+/)) { if (bits.length && new RegExp(`^(?:\\d+(?:\\.\\d+)?|반|한|두|세|네)${AMT}?$|^${AMT}$`, 'i').test(w)) bits[bits.length - 1] += ' ' + w; else bits.push(w); }
+    const each = bits.map(one); out.push(...(each.length > 1 && each.every(x => db.exact.has(foodKey(x.name))) ? each : [whole]));
+  }
+  return out.slice(0, 30);
+}
+// How many servings the typed amount means. 0: the unit says nothing about the weight (만두 5개).
+function servings(f, n, unit) {
+  if (!n) return 1;
+  if (unit === 'kg') return n * 1000 / f.g;
+  if (unit === 'g' || unit === 'ml') return n / f.g;
+  if (!unit) return n <= 10 ? n : 0;
+  if ('개조각쪽알장판줌팩'.includes(unit)) return f.l.endsWith(unit) ? n : unit === '판' && f.l === '1/8조각' ? n * 8 : unit === '개' && !f.l && /버거|샌드위치|토스트|도넛|김밥|주먹밥|핫도그|베이글|크루아상/.test(f.n) ? n : 0;
+  return n;
+}
+function calorieBox(box, input, old) {
+  const own = new Map((old?.foods || []).map(f => [f.t, f])), open = new Set();
+  let db = null, failed = false, items = [], hand = old?.hand ? old.kcal : undefined, wait = 0;
+  const kc = f => Math.round(f.k * f.g * f.x / 100); // rounded per food, so the total equals the numbers on screen
+  const calc = () => {
+    items = splitFoods(input.value, db).map(p => {
+      const mine = own.get(p.t); if (mine) return { p, f: mine };
+      const hit = db?.exact.get(foodKey(p.name));
+      return { p, f: hit ? { t: p.t, n: hit.n, g: hit.g, u: hit.u, k: hit.k, l: hit.l, x: servings(hit, p.n, p.unit) || 1 } : null, vague: !!hit && !servings(hit, p.n, p.unit) };
+    });
+  };
+  const size = f => `${f.l || (f.g === 100 ? '' : '1인분')} ${Math.round(f.g)}${f.u}`.trim();
+  const auto = () => { const on = items.filter(i => i.f); return on.length ? sum(on, i => kc(i.f)) : null; };
+  const total = () => hand !== undefined ? hand : auto();
+  const note = () => {
+    const miss = items.filter(i => !i.f).map(i => i.p.name);
+    return hand === null ? '칼로리를 비워 뒀어요' : hand !== undefined ? '직접 적은 값이에요' : failed ? '음식 표를 못 불러왔어요. 숫자를 직접 적어도 돼요' : !items.length ? '음식을 적으면 자동으로 계산해요' : !db && miss.length ? '계산하는 중이에요' : miss.length === items.length ? '아직 계산한 음식이 없어요' : miss.length ? `${miss.join(', ')} 빼고 계산했어요` : '보통 1인분 기준이라 실제와 다를 수 있어요';
+  };
+  const draw = () => {
+    const rows = items.map((it, i) => {
+      const f = it.f, near = db && (!f || open.has(it.p.t)) ? nearFoods(db, it.p.name) : [];
+      const choices = near.length ? `<div class="near">${near.map((c, j) => `<button type="button" data-k="pick" data-i="${i}" data-j="${j}"><span>${esc(c.n)}<span class="sub">${esc(size(c))}</span></span><b class="num">${kcalText(c.k * c.g / 100)}</b></button>`).join('')}</div>` : '';
+      if (!f) return db ? `<div class="food"><p>${near.length ? `<b>${esc(it.p.name)}</b>, 어떤 음식인가요?` : `<b>${esc(it.p.name)}</b>${josaEun(it.p.name)} 표에 없어요. 아래 숫자를 직접 적어 주세요`}</p>${choices}</div>` : '';
+      return `<div class="food"><div class="fl"><button type="button" data-k="open" data-i="${i}" aria-expanded="${open.has(it.p.t)}"><b>${esc(f.n)}</b><span class="sub num">${esc(size(f))}${Math.abs(f.x - 1) > .001 ? ' × ' + fmt(f.x) : ''}</span></button><div class="step"><button type="button" data-k="less" data-i="${i}" aria-label="${esc(f.n)} 줄이기">−</button><button type="button" data-k="more" data-i="${i}" aria-label="${esc(f.n)} 늘리기">+</button></div><b class="num">${kcalText(kc(f))}</b></div>${it.vague ? `<p class="sub">${fmt(it.p.n)}${esc(it.p.unit)}의 무게를 몰라서 ${f.l || (f.g === 100 ? '100' + f.u : '1인분')} 기준으로 계산했어요. 다르면 −, +로 맞춰 주세요</p>` : ''}${open.has(it.p.t) ? choices || '<p class="sub">비슷한 음식이 없어요</p>' : ''}</div>`;
+    }).join('');
+    $('.foods', box).innerHTML = rows;
+    const t = $('input', box); if (document.activeElement !== t || hand === undefined) t.value = total() ?? '';
+    $('.kn', box).textContent = note(); $('[data-k=auto]', box).hidden = hand === undefined;
+  };
+  box.innerHTML = `<div class="foods"></div><label>칼로리 (kcal)<input name="kcal" inputmode="numeric" maxlength="5" autocomplete="off" placeholder="0"></label><div class="kfoot"><span class="sub kn"></span><button type="button" class="link" data-k="auto" hidden>자동 계산</button></div>`;
+  $('input', box).oninput = e => { const v = e.target.value.replace(/\D/g, ''); e.target.value = v; hand = v === '' ? null : +v; draw(); };
+  box.onclick = e => {
+    const b = e.target.closest('[data-k]'); if (!b) return;
+    const it = items[b.dataset.i], k = b.dataset.k;
+    if (k === 'auto') hand = undefined;
+    else if (k === 'open') open.has(it.p.t) ? open.delete(it.p.t) : open.add(it.p.t);
+    else if (k === 'pick') { const c = nearFoods(db, it.p.name)[b.dataset.j]; own.set(it.p.t, { t: it.p.t, n: c.n, g: c.g, u: c.u, k: c.k, l: c.l, x: servings(c, it.p.n, it.p.unit) || 1 }); open.delete(it.p.t); hand = undefined; }
+    else { const x = it.f.x, s = k === 'more' ? Math.floor(x * 2 + 1.001) / 2 : Math.ceil(x * 2 - 1.001) / 2; own.set(it.p.t, { ...it.f, x: Math.min(50, Math.max(.5, s)) }); hand = undefined; }
+    calc(); draw();
+  };
+  const typed = () => { clearTimeout(wait); wait = setTimeout(() => { calc(); draw(); }, 250); };
+  input.addEventListener('input', typed); input.addEventListener('change', typed);
+  calc(); draw();
+  const ready = loadFoods().then(d => { db = d; }, e => { console.error(e); failed = true; }).then(() => { if (box.isConnected) { calc(); draw(); } });
+  // Called on save: finish a calculation that is still waiting, but never hold the save up for long.
+  return async () => {
+    await Promise.race([ready, new Promise(r => setTimeout(r, 2000))]);
+    clearTimeout(wait); calc();
+    return { kcal: total(), hand: hand !== undefined, foods: items.filter(i => i.f).map(i => i.f) };
+  };
+}
+const josaEun = w => { const c = w.charCodeAt(w.length - 1) - 0xac00; return c >= 0 && c < 11172 && c % 28 ? '은' : '는'; };
 const defDate = () => tab === 'home' ? sel : today();
 const dateF = o => F('날짜', 'date', o?.date || defDate(), 'type="date" required');
 const names = (a, f, n = 8) => { const c = new Map(); recent(a).slice(0, 200).forEach(x => c.set(f(x), (c.get(f(x)) || 0) + 1)); return [...c].sort((x, y) => y[1] - x[1]).slice(0, n).map(x => x[0]); };
@@ -771,15 +884,16 @@ const FORM = {
   meal(id, pre = {}) {
     const o = S.meals.find(m => m.id === id), n = new Date(), h = n.getHours(), usual = h >= 5 && h < 11 ? '아침' : h >= 11 && h < 15 ? '점심' : h >= 17 && h < 21 ? '저녁' : '간식';
     let key = o?.photo || '', data = '', work = null, turn = 0;
-    show(o ? '식사 수정' : '식사 기록', `<label class="plate"><span id="pl"></span><input type="file" accept="image/*" class="hid" id="plf" aria-label="식사 사진 고르기"></label><button type="button" class="link" id="plx" hidden>사진 빼기</button><label>무엇을 먹었나요?<textarea name="text" rows="2" maxlength="500" placeholder="사진만 올려도 돼요">${esc(o?.text)}</textarea></label>` + (o ? '' : fills('text', names(S.meals.filter(m => m.text), m => m.text, 6))) + pick('구분', 'slot', SLOTS, o?.slot || pre.slot || usual) + `<div class="two">${dateF(o)}${F('시간', 'time', o ? o.time : pre.slot && pre.slot !== usual ? '' : `${pad(h)}:${pad(n.getMinutes())}`, 'type="time"')}</div>`,
+    show(o ? '식사 수정' : '식사 기록', `<label class="plate"><span id="pl"></span><input type="file" accept="image/*" class="hid" id="plf" aria-label="식사 사진 고르기"></label><button type="button" class="link" id="plx" hidden>사진 빼기</button><label>무엇을 먹었나요?<textarea name="text" rows="2" maxlength="500" placeholder="예) 김치찌개, 공기밥">${esc(o?.text)}</textarea></label>` + (o ? '' : fills('text', names(S.meals.filter(m => m.text), m => m.text, 6))) + '<div id="kc"></div>' + pick('구분', 'slot', SLOTS, o?.slot || pre.slot || usual) + `<div class="two">${dateF(o)}${F('시간', 'time', o ? o.time : pre.slot && pre.slot !== usual ? '' : `${pad(h)}:${pad(n.getMinutes())}`, 'type="time"')}</div>`,
       async d => {
         await work;
         const text = d.text.trim(), old = o?.photo || '';
         if (!text && !data && !key) return '사진을 올리거나 음식을 적어 주세요';
         if (!d.date) return '날짜를 골라 주세요';
-        const photo = data ? uid() : key;
-        return put('meals', o, { text, slot: d.slot, date: d.date, time: d.time, photo }, s => { if (data) s.put(data, 'photo:' + photo); if (old && old !== photo) { s.delete('photo:' + old); s.delete('thumb:' + old); } });
+        const photo = data ? uid() : key, k = await calories();
+        return put('meals', o, { text, slot: d.slot, date: d.date, time: d.time, photo, ...k }, s => { if (data) s.put(data, 'photo:' + photo); if (old && old !== photo) { s.delete('photo:' + old); s.delete('thumb:' + old); } });
       }, { del: o && remove('meals', o, s => { if (o.photo) { s.delete('photo:' + o.photo); s.delete('thumb:' + o.photo); } }) });
+    const calories = calorieBox($('#kc', sheet), $('[name=text]', sheet), o);
     const box = $('#pl', sheet), x = $('#plx', sheet);
     const draw = () => { box.innerHTML = data ? `<img src="${data}" alt="고른 식사 사진">` : key ? `<img data-photo="${esc(key)}" alt="식사 사진">` : '<b>사진 올리기</b>'; x.hidden = !data && !key; photos(box); };
     const take = f => { const t = ++turn; box.innerHTML = '<b>사진을 넣는 중이에요</b>'; work = shrink(f, 1280).then(r => { if (t === turn) data = r; }, e => { console.error(e); toast('사진을 읽지 못했어요'); }).then(() => { if (t === turn) draw(); }); };
@@ -835,7 +949,7 @@ const FORM = {
     $('#tpl', sheet).onclick = async () => { try { await navigator.clipboard.writeText(HEALTH_TEMPLATE); toast('양식을 복사했어요'); } catch { toast('양식을 길게 눌러 복사해 주세요'); } };
   },
   settings() {
-    show('설정', `<p class="sub">모든 기록은 이 기기 안에만 저장돼요. 홈 화면에서 앱을 지우면 기록도 사라질 수 있으니 백업해 두세요.</p><p class="sub">마지막 백업: ${S.lastBackup ? dayLabel(S.lastBackup) : '없음'}</p><button type="button" class="ghost" data-act="export">백업 파일 내보내기</button><label class="ghost" style="display:grid;place-items:center;min-height:44px;color:var(--ink);font-size:16px;position:relative">백업 파일 불러오기<input type="file" id="imp" accept=".json,application/json" style="position:absolute;inset:0;opacity:0;margin:0"></label><p class="sub">백업 파일은 암호화되지 않아요. 가계부와 사진이 들어 있으니 안전한 곳에 두세요.</p><p class="sub">모아미 버전 ${VERSION}</p>`);
+    show('설정', `<p class="sub">모든 기록은 이 기기 안에만 저장돼요. 홈 화면에서 앱을 지우면 기록도 사라질 수 있으니 백업해 두세요.</p><p class="sub">마지막 백업: ${S.lastBackup ? dayLabel(S.lastBackup) : '없음'}</p><button type="button" class="ghost" data-act="export">백업 파일 내보내기</button><label class="ghost" style="display:grid;place-items:center;min-height:44px;color:var(--ink);font-size:16px;position:relative">백업 파일 불러오기<input type="file" id="imp" accept=".json,application/json" style="position:absolute;inset:0;opacity:0;margin:0"></label><p class="sub">백업 파일은 암호화되지 않아요. 가계부와 사진이 들어 있으니 안전한 곳에 두세요.</p><p class="sub">칼로리 자료: 식품의약품안전처, 농촌진흥청 식품영양성분 정보(공공데이터포털)</p><p class="sub">모아미 버전 ${VERSION}</p>`);
     $('#imp', sheet).onchange = e => e.target.files[0] && restore(e.target.files[0]);
   }
 };
